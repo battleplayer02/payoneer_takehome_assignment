@@ -1,0 +1,8 @@
+FROM node:20-alpine
+WORKDIR /app/services/payroll-service
+COPY services/expense-service/node_modules /app/services/payroll-service/node_modules
+COPY shared/ /app/shared/
+COPY services/payroll-service/src/ ./src/
+COPY services/payroll-service/tsconfig.json ./tsconfig.json
+EXPOSE 3004
+CMD ["./node_modules/.bin/ts-node", "--transpile-only", "--project", "tsconfig.json", "src/index.ts"]

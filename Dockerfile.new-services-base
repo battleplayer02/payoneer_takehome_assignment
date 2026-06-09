@@ -1,0 +1,10 @@
+FROM node:20-alpine
+WORKDIR /app
+
+# Reuse expense-service node_modules (all new services have same deps)
+COPY services/expense-service/node_modules ./node_modules
+
+# Copy shared modules
+COPY shared/ ./shared/
+
+# The service source will be added as an additional layer

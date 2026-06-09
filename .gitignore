@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env
+*.log
+postgres_data/
+redis_data/
+.playwright-mcp/
+services/frontend/dist/
+services/frontend/node_modules/

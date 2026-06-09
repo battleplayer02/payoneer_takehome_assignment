@@ -1,0 +1,315 @@
+version: "3.9"
+
+services:
+  # ─── Infrastructure ─────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: acs-postgres
+    environment:
+      POSTGRES_DB: access_control
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql
+      - ./migrations/002_org_hierarchy.sql:/docker-entrypoint-initdb.d/002_org_hierarchy.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: acs-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  opa:
+    image: openpolicyagent/opa:latest
+    container_name: acs-opa
+    command: run --server --addr=0.0.0.0:8181 --log-level=info
+    ports:
+      - "8181:8181"
+    volumes:
+      - ./policies:/policies
+    healthcheck:
+      test: ["CMD", "/opa", "version"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ─── Core Services ───────────────────────────────────────────────────────────
+  auth-service:
+    build:
+      context: .
+      dockerfile: services/auth-service/Dockerfile
+    container_name: acs-auth
+    ports:
+      - "3001:3001"
+    environment:
+      PORT: 3001
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: access_control
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      REDIS_URL: redis://redis:6379
+      JWT_ISSUER: http://localhost:3001
+      JWT_AUDIENCE: access-control-system
+      BASE_URL: http://localhost:3001
+      NODE_OPTIONS: "--experimental-specifier-resolution=node"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3001/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  permission-service:
+    build:
+      context: .
+      dockerfile: services/permission-service/Dockerfile
+    container_name: acs-permission
+    ports:
+      - "3002:3002"
+    environment:
+      PORT: 3002
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: access_control
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      PDP_URL: http://pdp-sidecar:3005
+      AUTH_SERVICE_URL: http://auth-service:3001
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3002/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  pdp-sidecar:
+    build:
+      context: .
+      dockerfile: services/pdp-sidecar/Dockerfile
+    container_name: acs-pdp
+    ports:
+      - "3005:3005"
+    environment:
+      PORT: 3005
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: access_control
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      OPA_URL: http://opa:8181
+    depends_on:
+      postgres:
+        condition: service_healthy
+      opa:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3005/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  audit-service:
+    build:
+      context: .
+      dockerfile: services/audit-service/Dockerfile
+    container_name: acs-audit
+    ports:
+      - "3006:3006"
+    environment:
+      PORT: 3006
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: access_control
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3006/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  expense-service:
+    build:
+      context: .
+      dockerfile: services/expense-service/Dockerfile
+    container_name: acs-expense
+    ports:
+      - "3003:3003"
+    environment:
+      PORT: 3003
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: access_control
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      JWKS_URI: http://auth-service:3001/auth/.well-known/jwks.json
+      PDP_URL: http://pdp-sidecar:3005
+      AUDIT_SERVICE_URL: http://audit-service:3006
+    depends_on:
+      auth-service:
+        condition: service_healthy
+      pdp-sidecar:
+        condition: service_healthy
+      audit-service:
+        condition: service_healthy
+    restart: unless-stopped
+
+  payroll-service:
+    build:
+      context: .
+      dockerfile: services/payroll-service/Dockerfile
+    container_name: acs-payroll
+    ports:
+      - "3004:3004"
+    environment:
+      PORT: 3004
+      JWKS_URI: http://auth-service:3001/auth/.well-known/jwks.json
+      PDP_URL: http://pdp-sidecar:3005
+      AUDIT_SERVICE_URL: http://audit-service:3006
+    depends_on:
+      auth-service:
+        condition: service_healthy
+      pdp-sidecar:
+        condition: service_healthy
+    restart: unless-stopped
+
+  reporting-service:
+    build:
+      context: .
+      dockerfile: services/reporting-service/Dockerfile
+    container_name: acs-reporting
+    ports:
+      - "3007:3007"
+    environment:
+      PORT: 3007
+      JWKS_URI: http://auth-service:3001/auth/.well-known/jwks.json
+      PDP_URL: http://pdp-sidecar:3005
+      AUDIT_SERVICE_URL: http://audit-service:3006
+    depends_on:
+      auth-service:
+        condition: service_healthy
+      pdp-sidecar:
+        condition: service_healthy
+    restart: unless-stopped
+
+  workflow-service:
+    build:
+      context: .
+      dockerfile: services/workflow-service/Dockerfile
+    container_name: acs-workflow
+    ports:
+      - "3008:3008"
+    environment:
+      PORT: 3008
+      JWKS_URI: http://auth-service:3001/auth/.well-known/jwks.json
+      PDP_URL: http://pdp-sidecar:3005
+      AUDIT_SERVICE_URL: http://audit-service:3006
+    depends_on:
+      auth-service:
+        condition: service_healthy
+      pdp-sidecar:
+        condition: service_healthy
+    restart: unless-stopped
+
+  notification-service:
+    build:
+      context: .
+      dockerfile: services/notification-service/Dockerfile
+    container_name: acs-notification
+    ports:
+      - "3009:3009"
+    environment:
+      PORT: 3009
+      JWKS_URI: http://auth-service:3001/auth/.well-known/jwks.json
+      PDP_URL: http://pdp-sidecar:3005
+      AUDIT_SERVICE_URL: http://audit-service:3006
+    depends_on:
+      auth-service:
+        condition: service_healthy
+      pdp-sidecar:
+        condition: service_healthy
+    restart: unless-stopped
+
+  invoice-service:
+    build:
+      context: .
+      dockerfile: services/invoice-service/Dockerfile
+    container_name: acs-invoice
+    ports:
+      - "3010:3010"
+    environment:
+      PORT: 3010
+      JWKS_URI: http://auth-service:3001/auth/.well-known/jwks.json
+      PDP_URL: http://pdp-sidecar:3005
+      AUDIT_SERVICE_URL: http://audit-service:3006
+    depends_on:
+      auth-service:
+        condition: service_healthy
+      pdp-sidecar:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: services/frontend/Dockerfile
+    container_name: acs-frontend
+    ports:
+      - "3000:3000"
+    depends_on:
+      auth-service:
+        condition: service_healthy
+      permission-service:
+        condition: service_healthy
+      expense-service:
+        condition: service_started
+      audit-service:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  default:
+    name: acs-network
